@@ -43,7 +43,7 @@ export function SessionsView({ sessions, loading, onRefresh }: Props) {
       ? Math.round(
           validLatencies.reduce((a, b) => a + b, 0) / validLatencies.length,
         )
-      : 840;
+      : null;
 
   return (
     <div className="space-y-6">
@@ -102,10 +102,12 @@ export function SessionsView({ sessions, loading, onRefresh }: Props) {
         <div className="p-4 bg-white border border-slate-200 rounded-md shadow-xs">
           <SectionLabel>Mean Turn Latency</SectionLabel>
           <div className="text-2xl font-bold text-blue-600 mt-1 font-mono">
-            {avgLatency} ms
+            {avgLatency === null ? "-" : `${avgLatency} ms`}
           </div>
           <div className="text-[11px] text-emerald-600 font-medium mt-1">
-            Target &lt; 1,200 ms (Passed)
+            {avgLatency === null
+              ? "No measured turns yet"
+              : `Target < 1,200 ms (${avgLatency < 1200 ? "Passed" : "Missed"})`}
           </div>
         </div>
 

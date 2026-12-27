@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
 from app.db.models import Order, Tenant
 from app.security import hash_api_key
 from tests.conftest import TENANT_HEADERS, create_call_session
@@ -91,6 +95,10 @@ async def test_call_session_listing_is_tenant_scoped(client, db):
     assert response.json() == []
 
 
+@pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[2] / "frontend" / "dist").is_dir(),
+    reason="build the frontend first: npm run build",
+)
 async def test_console_static_mount_serves_spa(client):
     response = await client.get("/console/", follow_redirects=True)
     assert response.status_code == 200
@@ -107,7 +115,7 @@ async def test_auth_login_and_roles(client):
 
     op_res = await client.post(
         "/api/v1/auth/login",
-        json={"username": "operator", "password": "operator123"},
+        json={"username": "operator", "password": "test-operator"},
     )
     assert op_res.status_code == 200
     op_body = op_res.json()
@@ -116,7 +124,7 @@ async def test_auth_login_and_roles(client):
 
     mgr_res = await client.post(
         "/api/v1/auth/login",
-        json={"username": "manager", "password": "manager123"},
+        json={"username": "manager", "password": "test-manager"},
     )
     assert mgr_res.status_code == 200
     assert mgr_res.json()["user"]["role"] == "LOGISTICS_MANAGER"
@@ -295,5 +303,21 @@ async def test_call_timeout_and_retry_schedule(client):
     assert "ORD-JJ-102" in d_data["orders_retried"]
 
 
+async def test_login_error_does_not_reveal_accounts(client):
+    for payload in (
+        {"username": "admin", "password": "wrong"},
+        {"username": "nobody", "password": "wrong"},
+    ):
+        response = await client.post("/api/v1/auth/login", json=payload)
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Invalid username or password."
 
 
+async def test_demo_account_is_off_without_a_password(client, monkeypatch):
+    from app.api import auth
+
+    monkeypatch.setitem(auth.USERS["admin"], "password_hash", None)
+    response = await client.post(
+        "/api/v1/auth/login", json={"username": "admin", "password": ""}
+    )
+    assert response.status_code in (401, 422)

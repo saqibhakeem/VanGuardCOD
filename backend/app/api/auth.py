@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 from typing import Annotated
 
@@ -20,16 +21,23 @@ from app.schemas import (
     TenantOut,
     UserOut,
 )
-from app.security import hash_api_key
+from app.security import hash_api_key, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _demo_password_hash(username: str) -> str | None:
+    """Hash the demo password from the environment. The account is off when it is unset."""
+
+    password = os.getenv(f"DEMO_{username.upper()}_PASSWORD", "").strip()
+    return hash_password(password) if password else None
 
 
 USERS: dict[str, dict] = {
     "operator": {
         "id": "usr-vcod-op-101",
         "name": "Farhan Ahmed",
-        "password": "operator123",
+        "password_hash": _demo_password_hash("operator"),
         "role": "VERIFICATION_OFFICER",
         "role_label": "COD Verification Specialist",
         "permissions": [
@@ -43,7 +51,7 @@ USERS: dict[str, dict] = {
     "manager": {
         "id": "usr-vcod-mgr-201",
         "name": "Sarah Mansoor",
-        "password": "manager123",
+        "password_hash": _demo_password_hash("manager"),
         "role": "LOGISTICS_MANAGER",
         "role_label": "Logistics & Risk Manager",
         "permissions": [
@@ -59,7 +67,7 @@ USERS: dict[str, dict] = {
     "admin": {
         "id": "usr-vcod-adm-001",
         "name": "Tariq Malik",
-        "password": "admin123",
+        "password_hash": _demo_password_hash("admin"),
         "role": "SYSTEM_ADMIN",
         "role_label": "Store Owner & Administrator",
         "permissions": [
@@ -81,10 +89,10 @@ USERS: dict[str, dict] = {
 async def login(payload: LoginRequest, db: DbDep) -> LoginResponse:
     username = payload.username.strip().lower()
     user_info = USERS.get(username)
-    if not user_info or payload.password != user_info["password"]:
+    if not verify_password(payload.password, user_info["password_hash"] if user_info else None):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password. Available demo users: operator, manager, admin",
+            detail="Invalid username or password.",
         )
 
     if user_info.get("tenant_id"):
@@ -167,7 +175,7 @@ async def register_store(
     USERS[username] = {
         "id": user_id,
         "name": f"{store_name} Admin",
-        "password": payload.password,
+        "password_hash": hash_password(payload.password),
         "role": "SYSTEM_ADMIN",
         "role_label": f"Store Administrator ({store_name})",
         "permissions": [

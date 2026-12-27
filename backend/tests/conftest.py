@@ -12,6 +12,8 @@ os.environ["GROQ_API_KEY"] = "test"
 os.environ["DEFAULT_TENANT_API_KEY"] = "vcod_live_demo_key_2026"
 os.environ["ALLOW_ANONYMOUS_TENANT"] = "true"
 os.environ["SEED_ON_STARTUP"] = "true"
+for _user in ("OPERATOR", "MANAGER", "ADMIN"):
+    os.environ[f"DEMO_{_user}_PASSWORD"] = f"test-{_user.lower()}"
 os.environ["STT_LANGUAGE"] = "en"
 os.environ["CALL_RECONNECT_GRACE_SECONDS"] = "30"
 
