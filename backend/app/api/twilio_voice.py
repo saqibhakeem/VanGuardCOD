@@ -2,30 +2,27 @@
 
 Bridges real carrier phone calls directly into VanguardCOD's Groq Whisper + LLaMA 3.3 voice agent:
 - Generates TwiML connecting Twilio call to Media Stream
-- Ingests 8kHz mu-law audio over WebSocket, upsamples to 16kHz PCM16 for VAD & Whisper STT
-- Transcodes TTS voice chunks (16kHz PCM16 -> 8kHz mu-law) and streams back to Twilio
-- Handles barge-in by clearing Twilio media buffer upon customer speech
+- Runs the same voice session as the browser softphone, through TwilioStreamSocket
 - Processes Twilio call status callbacks (busy, no-answer, completed)
 """
 
 from __future__ import annotations
 
 import asyncio
-import audioop
-import base64
+import contextlib
 import json
 import logging
 from typing import Any
 from fastapi import APIRouter, Form, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import select
 
-from app.agents.outbound_verifier import build_outbound_agent
 from app.api.deps import call_ticket, public_base_url, valid_call_ticket
+from app.api.ws_call import TERMINAL_STATUSES, run_call
 from app.config import get_settings
-from app.db.models import CallDirection, CallSession, CallStatus, Order, OrderStatus, Tenant, utcnow
+from app.db.models import CallSession, CallStatus, Order, OrderStatus, Tenant, utcnow
 from app.db.session import get_session_factory
 from app.security import valid_twilio_signature
-from app.voice.session import AudioSessionController
+from app.voice.twilio_stream import TwilioStreamSocket
 
 logger = logging.getLogger(__name__)
 
@@ -136,135 +133,41 @@ async def twilio_media_stream_websocket(
     await websocket.accept()
 
     # Twilio passes the ticket from our TwiML in its "start" event. Nothing runs before it.
-    first: dict[str, Any] | None = None
-    if not get_settings().demo_mode:
-        try:
-            async with asyncio.timeout(10):
-                while first is None:
-                    message = json.loads(await websocket.receive_text())
-                    if message.get("event") == "start":
-                        first = message
-        except WebSocketDisconnect:
-            return
-        except (TimeoutError, ValueError):
-            first = {}
-        parameters = first.get("start", {}).get("customParameters", {})
-        if not valid_call_ticket(session_id, parameters.get("ticket")):
-            await websocket.close(code=4401)
-            return
+    start: dict[str, Any] | None = None
+    try:
+        async with asyncio.timeout(10):
+            while start is None:
+                message = json.loads(await websocket.receive_text())
+                if message.get("event") == "start":
+                    start = message.get("start") or {}
+    except WebSocketDisconnect:
+        return
+    except (TimeoutError, ValueError, AttributeError):
+        await websocket.close(code=4400)
+        return
+    ticket = (start.get("customParameters") or {}).get("ticket")
+    if not get_settings().demo_mode and not valid_call_ticket(session_id, ticket):
+        await websocket.close(code=4401)
+        return
 
     async with get_session_factory()() as db:
-        call_session = await db.scalar(select(CallSession).where(CallSession.id == session_id))
-        if not call_session:
+        call_session = await db.get(CallSession, session_id)
+        order = await db.get(Order, call_session.order_id) if call_session else None
+        tenant = await db.get(Tenant, call_session.tenant_id) if call_session else None
+        if order is None or tenant is None or call_session.status in TERMINAL_STATUSES:
             await websocket.close(code=4404)
             return
 
-        order = await db.scalar(select(Order).where(Order.id == call_session.order_id))
-        tenant = await db.scalar(select(Tenant).where(Tenant.id == call_session.tenant_id))
-        if not order or not tenant:
-            await websocket.close(code=4404)
-            return
+        call_session.provider_call_sid = start.get("callSid") or call_session.provider_call_sid
+        await db.commit()
+        await run_call(
+            TwilioStreamSocket(websocket, start.get("streamSid", "")),
+            db,
+            tenant,
+            order,
+            call_session,
+        )
 
-        agent = build_outbound_agent(tenant=tenant, order=order)
-
-    # Initialize Voice Session Controller
-    controller = AudioSessionController(
-        session_id=session_id,
-        tenant_id=tenant.id,
-        order_id=order.id,
-        direction=call_session.direction,
-        agent=agent,
-        voice=tenant.voice_persona or get_settings().tts_default_voice,
-    )
-
-    stream_sid: str | None = None
-    rate_state: tuple[Any, ...] | None = None
-
-    # Forward assistant voice chunks to Twilio
-    async def _send_audio_to_twilio() -> None:
-        nonlocal stream_sid, rate_state
-        try:
-            while True:
-                # Wait for synthesized PCM16 16kHz audio from TTS provider
-                chunk_16k = await controller.tts_queue.get()
-                if not chunk_16k:
-                    continue
-
-                if not stream_sid:
-                    await asyncio.sleep(0.05)
-                    continue
-
-                # Downsample 16kHz PCM16 -> 8kHz PCM16, then convert to 8kHz mu-law
-                try:
-                    chunk_8k, rate_state = audioop.ratecv(chunk_16k, 2, 1, 16000, 8000, rate_state)
-                    mulaw_8k = audioop.lin2ulaw(chunk_8k, 2)
-                    payload_b64 = base64.b64encode(mulaw_8k).decode("ascii")
-
-                    # Send media event to Twilio
-                    msg = {
-                        "event": "media",
-                        "streamSid": stream_sid,
-                        "media": {"payload": payload_b64},
-                    }
-                    await websocket.send_text(json.dumps(msg))
-                except Exception as trans_err:
-                    logger.warning("Audio transcode error: %s", trans_err)
-        except (asyncio.CancelledError, WebSocketDisconnect):
-            pass
-
-    audio_task = asyncio.create_task(_send_audio_to_twilio(), name=f"twilio-out-{session_id}")
-
-    try:
-        # Start the controller background loops (speech synthesis & processing)
-        await controller.start()
-
-        # Ingest incoming audio events from Twilio
-        while True:
-            data = first or json.loads(await websocket.receive_text())
-            first = None
-            event_type = data.get("event")
-
-            if event_type == "start":
-                start_data = data.get("start", {})
-                stream_sid = data.get("streamSid") or start_data.get("streamSid")
-                call_sid = start_data.get("callSid")
-                logger.info("Twilio Stream START: session=%s, streamSid=%s, callSid=%s", session_id, stream_sid, call_sid)
-
-                # Update call session with provider call sid
-                async with get_session_factory()() as db:
-                    s = await db.scalar(select(CallSession).where(CallSession.id == session_id))
-                    if s:
-                        s.provider_call_sid = call_sid
-                        await db.commit()
-
-            elif event_type == "media":
-                media_payload = data.get("media", {}).get("payload")
-                if not media_payload:
-                    continue
-
-                # Decode base64 8kHz mu-law audio
-                mulaw_bytes = base64.b64decode(media_payload)
-
-                # Convert 8kHz mu-law -> 8kHz linear PCM16, then upsample to 16kHz PCM16
-                pcm_8k = audioop.ulaw2lin(mulaw_bytes, 2)
-                pcm_16k, _ = audioop.ratecv(pcm_8k, 2, 1, 8000, 16000, None)
-
-                # Feed audio to VAD and speech recognition
-                await controller.ingest_audio(pcm_16k)
-
-                # If customer barged in, tell Twilio to clear its outbound buffer
-                if controller.interrupted:
-                    if stream_sid:
-                        await websocket.send_text(json.dumps({"event": "clear", "streamSid": stream_sid}))
-
-            elif event_type == "stop":
-                logger.info("Twilio Stream STOP for session %s", session_id)
-                break
-
-    except WebSocketDisconnect:
-        logger.info("Twilio WebSocket disconnected for session %s", session_id)
-    except Exception as exc:
-        logger.warning("Twilio stream exception for session %s: %s", session_id, exc)
-    finally:
-        audio_task.cancel()
-        await controller.stop()
+    # Closing the stream lets Twilio end the phone call.
+    with contextlib.suppress(RuntimeError):
+        await websocket.close()

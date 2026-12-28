@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.runtime import AutonomousVoiceAgent
 from app.db.models import CallSession, CallStatus, Order
-from app.db.session import append_transcript
 from app.schemas import OrderOut
 from app.voice.audio import DEFAULT_SAMPLE_RATE
 from app.voice.stt_groq import GroqSpeechToText, SpeechToText
@@ -122,8 +121,8 @@ class AudioSessionController:
             if not self.resume:
                 greeting = await self.agent.start()
                 if greeting.text:
+                    # The agent has already added its lines to the transcript.
                     async with self._db_lock:
-                        append_transcript(self.call_session, "assistant", greeting.text)
                         await self.db.commit()
                     await self._speech.put(SpeechRequest(text=greeting.text))
             await self._receive_loop()
@@ -287,10 +286,7 @@ class AudioSessionController:
 
             turn_started = time.perf_counter()
             try:
-                append_transcript(self.call_session, "user", text)
                 turn = await self.agent.run_turn(text)
-                if turn.text:
-                    append_transcript(self.call_session, "assistant", turn.text)
                 await self.db.commit()
             except asyncio.CancelledError:
                 with contextlib.suppress(Exception):

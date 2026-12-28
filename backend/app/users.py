@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import StoreUser, Tenant
 from app.security import hash_password
 
 
@@ -64,3 +68,30 @@ USERS: dict[str, dict] = {
         ],
     },
 }
+
+
+async def find_user(db: AsyncSession, username: str) -> dict | None:
+    """Look up a built-in account or the owner of a registered store."""
+
+    if username in USERS:
+        return USERS[username]
+    row = (
+        await db.execute(
+            select(StoreUser, Tenant)
+            .join(Tenant, Tenant.id == StoreUser.tenant_id)
+            .where(StoreUser.username == username)
+        )
+    ).first()
+    if row is None:
+        return None
+    account, tenant = row
+    return {
+        "id": account.id,
+        "name": f"{tenant.name} Admin",
+        "password_hash": account.password_hash,
+        "role": "SYSTEM_ADMIN",
+        "role_label": f"Store Administrator ({tenant.name})",
+        "permissions": USERS["admin"]["permissions"],
+        "tenant_id": tenant.id,
+        "tenant_name": tenant.name,
+    }

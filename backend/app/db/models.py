@@ -124,6 +124,20 @@ class Tenant(Base):
     approval_requests: Mapped[list["ApprovalRequest"]] = relationship(back_populates="tenant")
 
 
+class StoreUser(Base):
+    """Owner account created by registering a store."""
+
+    __tablename__ = "store_users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class Order(Base):
     __tablename__ = "orders"
 

@@ -6,8 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from app.db.models import Order, Tenant
+from sqlalchemy import select
+
+from app.db.models import Order, StoreUser, Tenant
+from app.db.session import get_session_factory
 from app.security import hash_api_key
+from app.users import USERS
 from tests.conftest import TENANT_HEADERS, create_call_session
 
 
@@ -170,6 +174,13 @@ async def test_auth_store_registration(client):
     assert login_res.status_code == 200
     assert login_res.json()["user"]["tenant_name"] == "Al-Karam Test Boutique"
 
+    # The account lives in the database, so a restart does not lose it.
+    async with get_session_factory()() as fresh:
+        account = await fresh.scalar(select(StoreUser))
+    assert account.username == "alkaram_admin"
+    assert "securepassword123" not in account.password_hash
+    assert "alkaram_admin" not in USERS
+
 
 async def test_cross_tenant_pending_outbound_and_simulator_ringing(client):
     reg_payload = {
@@ -322,9 +333,8 @@ async def test_login_error_does_not_reveal_accounts(client):
 
 
 async def test_demo_account_is_off_without_a_password(client, monkeypatch):
-    from app.api import auth
 
-    monkeypatch.setitem(auth.USERS["admin"], "password_hash", None)
+    monkeypatch.setitem(USERS["admin"], "password_hash", None)
     response = await client.post(
         "/api/v1/auth/login", json={"username": "admin", "password": ""}
     )

@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.inbound_rescue import build_inbound_agent
 from app.agents.outbound_verifier import build_outbound_agent
@@ -105,6 +106,73 @@ def _inbound_caller_role(websocket: WebSocket, call_session: CallSession) -> str
     return "customer"
 
 
+async def run_call(
+    websocket: Any,
+    db: AsyncSession,
+    tenant: Tenant,
+    order: Order,
+    call_session: CallSession,
+    *,
+    caller_role: str = "customer",
+) -> None:
+    """Run the voice agent for one call, from a browser or a phone line."""
+
+    _ACTIVE_SESSIONS.add(call_session.id)
+    _cancel_finalizer(call_session.id)
+    history = _build_history(call_session)
+    resumed = bool(history)
+
+    controller_ref: dict[str, AudioSessionController] = {}
+
+    async def forward_event(event: dict[str, Any]) -> None:
+        controller = controller_ref.get("controller")
+        if controller is not None:
+            await controller.publish(event)
+
+    if call_session.direction == CallDirection.OUTBOUND_VERIFY:
+        agent = build_outbound_agent(
+            db,
+            tenant,
+            order,
+            call_session,
+            on_event=forward_event,
+            history=history,
+        )
+    else:
+        agent = build_inbound_agent(
+            db,
+            tenant,
+            order,
+            call_session,
+            caller_role=caller_role,
+            on_event=forward_event,
+            history=history,
+        )
+
+    controller = AudioSessionController(
+        websocket=websocket,
+        agent=agent,
+        db=db,
+        call_session=call_session,
+        order=order,
+        voice=tenant.voice_persona or None,
+        resume=resumed,
+    )
+    controller_ref["controller"] = controller
+
+    try:
+        await controller.run()
+    except asyncio.CancelledError:
+        raise
+    finally:
+        _ACTIVE_SESSIONS.discard(call_session.id)
+        if controller.closed_reason != CLOSED_HANGUP:
+            try:
+                _schedule_finalizer(call_session.id, tenant.id)
+            except RuntimeError:
+                pass
+
+
 @router.websocket("/ws/call/{session_id}")
 async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     await websocket.accept()
@@ -157,57 +225,11 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
             await websocket.close(code=4404, reason="order not found for call session")
             return
 
-        _ACTIVE_SESSIONS.add(call_session.id)
-        _cancel_finalizer(call_session.id)
-        history = _build_history(call_session)
-        resumed = bool(history)
-
-        controller_ref: dict[str, AudioSessionController] = {}
-
-        async def forward_event(event: dict[str, Any]) -> None:
-            controller = controller_ref.get("controller")
-            if controller is not None:
-                await controller.publish(event)
-
-        if call_session.direction == CallDirection.OUTBOUND_VERIFY:
-            agent = build_outbound_agent(
-                db,
-                tenant,
-                order,
-                call_session,
-                on_event=forward_event,
-                history=history,
-            )
-        else:
-            agent = build_inbound_agent(
-                db,
-                tenant,
-                order,
-                call_session,
-                caller_role=_inbound_caller_role(websocket, call_session),
-                on_event=forward_event,
-                history=history,
-            )
-
-        controller = AudioSessionController(
-            websocket=websocket,
-            agent=agent,
-            db=db,
-            call_session=call_session,
-            order=order,
-            voice=tenant.voice_persona or None,
-            resume=resumed,
+        await run_call(
+            websocket,
+            db,
+            tenant,
+            order,
+            call_session,
+            caller_role=_inbound_caller_role(websocket, call_session),
         )
-        controller_ref["controller"] = controller
-
-        try:
-            await controller.run()
-        except asyncio.CancelledError:
-            raise
-        finally:
-            _ACTIVE_SESSIONS.discard(call_session.id)
-            if controller.closed_reason != CLOSED_HANGUP:
-                try:
-                    _schedule_finalizer(call_session.id, tenant.id)
-                except RuntimeError:
-                    pass

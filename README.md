@@ -243,14 +243,16 @@ pytest backend/tests/ -v
 
 **Test Suite Coverage:**
 ```text
-============================== 71 passed in 16.79s ==============================
-- test_orders.py: Order ingestion, E.164 normalization, RTO risk scoring (10 tests)
+============================== 91 passed ==============================
+- test_orders.py: Order ingestion, E.164 normalization, RTO risk scoring (12 tests)
 - test_agent_runtime.py: Framework-less agent loop, parallel tools, HITL checkpoints (12 tests)
 - test_voice_pipeline.py: STT Whisper, Orpheus TTS clause chunking, RMS VAD barge-in (13 tests)
 - test_ws_call.py: Dual-mode WebSocket telephony, audio streaming, reconnect grace (11 tests)
 - test_voice_session.py: Single-writer audio controller and interrupt epochs (4 tests)
 - test_softphone_page.py: Embedded softphone simulator endpoint verification (2 tests)
 - test_console_api.py: SaaS authentication, multi-tenant isolation, retry scheduler (11 tests)
+- test_access_control.py: Sign-in, roles, store isolation, signed webhooks (11 tests)
+- test_twilio_stream.py: Phone audio conversion, interruptions, full call to hang-up (8 tests)
 - test_channels_and_omnichannel.py: Meta WhatsApp Cloud API, Twilio Voice TwiML,
   status callbacks, and real-time approval resolution dispatch with deduplication (8 tests)
 ```

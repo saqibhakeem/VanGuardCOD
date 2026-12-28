@@ -13,7 +13,7 @@ from app.config import PUBLIC_DEMO_API_KEY, get_settings
 from app.db.models import Tenant
 from app.db.session import get_db
 from app.security import hash_api_key, read_token, sign_token
-from app.users import USERS
+from app.users import find_user
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
@@ -73,7 +73,7 @@ async def get_principal(
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() == "bearer":
         claims = read_token("session", token.strip())
-        user = USERS.get(claims["user"]) if claims else None
+        user = await find_user(db, claims["user"]) if claims else None
         # The id check stops an old token from matching a name registered again later.
         if user is None or user["id"] != claims["id"]:
             raise _denied("Your session has ended. Sign in again.")

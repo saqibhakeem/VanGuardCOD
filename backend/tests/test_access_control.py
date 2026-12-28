@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
-from app.api import auth, twilio_voice
+from app.api import auth
 from app.config import PUBLIC_DEMO_API_KEY, get_settings
 from app.db.models import CallSession, Tenant
 from app.main import app
@@ -137,25 +137,22 @@ async def test_one_store_cannot_reach_another(client, db, tenant, seeded_order):
         "/api/v1/auth/register",
         json={"store_name": "Other Store", "admin_username": "other", "password": "password123"},
     )
-    try:
-        session = await create_call_session(db, tenant, seeded_order)
-        for headers in (
-            {"Authorization": f"Bearer {registered.json()['token']}"},
-            {"X-Tenant-API-Key": registered.json()["api_key"]},
+    session = await create_call_session(db, tenant, seeded_order)
+    for headers in (
+        {"Authorization": f"Bearer {registered.json()['token']}"},
+        {"X-Tenant-API-Key": registered.json()["api_key"]},
+    ):
+        assert (await client.get("/api/v1/orders", headers=headers)).json() == []
+        assert (await client.get("/api/v1/calls/pending-outbound", headers=headers)).json() == []
+        for path in (
+            f"calls/{session.id}/decline",
+            f"calls/{session.id}/timeout",
+            f"calls/retry-order/{seeded_order.id}",
+            f"calls/trigger-outbound/{seeded_order.id}",
+            f"calls/dispatch-verification/{seeded_order.id}",
         ):
-            assert (await client.get("/api/v1/orders", headers=headers)).json() == []
-            assert (await client.get("/api/v1/calls/pending-outbound", headers=headers)).json() == []
-            for path in (
-                f"calls/{session.id}/decline",
-                f"calls/{session.id}/timeout",
-                f"calls/retry-order/{seeded_order.id}",
-                f"calls/trigger-outbound/{seeded_order.id}",
-                f"calls/dispatch-verification/{seeded_order.id}",
-            ):
-                response = await client.post(f"/api/v1/{path}", headers=headers)
-                assert response.status_code == 404, path
-    finally:
-        auth.USERS.pop("other", None)
+            response = await client.post(f"/api/v1/{path}", headers=headers)
+            assert response.status_code == 404, path
 
 
 async def test_repeated_wrong_passwords_are_blocked(client):
@@ -194,7 +191,7 @@ async def test_call_socket_needs_the_ticket_for_that_call(client, db, tenant, se
         sync_client.close()
 
 
-async def test_twilio_callbacks_must_be_signed(client, db, tenant, seeded_order, monkeypatch):
+async def test_twilio_callbacks_must_be_signed(client, db, tenant, seeded_order):
     tenant.twilio_auth_token = TWILIO_TOKEN
     session = await create_call_session(db, tenant, seeded_order)
     session_id = session.id
@@ -221,19 +218,16 @@ async def test_twilio_callbacks_must_be_signed(client, db, tenant, seeded_order,
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_json()
             assert closed.value.code == 4401
-
-        # A valid ticket is let through to the voice agent, which is replaced here.
-        def reached(*args, **kwargs):
-            raise RuntimeError("reached the agent")
-
-        monkeypatch.setattr(twilio_voice, "build_outbound_agent", reached)
-        with pytest.raises(RuntimeError, match="reached the agent"):
-            with sync_client.websocket_connect(stream) as ws:
-                ws.send_json({"event": "connected"})
-                ws.send_json(
-                    {"event": "start", "start": {"streamSid": "MZ1", "customParameters": {"ticket": ticket}}}
-                )
-                ws.receive_json()
+        with sync_client.websocket_connect(stream) as ws:
+            ws.send_json({"event": "connected"})
+            ws.send_json(
+                {"event": "start", "start": {"streamSid": "MZ1", "customParameters": {"ticket": ticket}}}
+            )
+            assert ws.receive_json()["event"] == "media"
+            ws.send_json({"event": "stop"})
+            with pytest.raises(WebSocketDisconnect):
+                while True:
+                    ws.receive_json()
     finally:
         sync_client.close()
 

@@ -8,10 +8,11 @@ from collections import deque
 
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DbDep, PrincipalDep, home_tenant, tenant_for_api_key
 from app.config import get_settings
-from app.db.models import Tenant
+from app.db.models import StoreUser, Tenant
 from app.schemas import (
     LoginRequest,
     LoginResponse,
@@ -21,7 +22,7 @@ from app.schemas import (
     UserOut,
 )
 from app.security import hash_api_key, hash_password, sign_token, verify_password
-from app.users import USERS
+from app.users import find_user
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -50,6 +51,19 @@ def _session_token(username: str, user: dict, tenant_id: str) -> str:
     )
 
 
+def _user_out(username: str, user: dict, tenant: Tenant) -> UserOut:
+    return UserOut(
+        id=user["id"],
+        username=username,
+        name=user["name"],
+        role=user["role"],
+        role_label=user["role_label"],
+        permissions=user["permissions"],
+        tenant_id=tenant.id,
+        tenant_name=tenant.name,
+    )
+
+
 @router.post("/login", response_model=LoginResponse)
 async def login(payload: LoginRequest, db: DbDep, request: Request) -> LoginResponse:
     username = payload.username.strip().lower()
@@ -59,7 +73,7 @@ async def login(payload: LoginRequest, db: DbDep, request: Request) -> LoginResp
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed sign-ins. Try again in 10 minutes.",
         )
-    user_info = USERS.get(username)
+    user_info = await find_user(db, username)
     if not verify_password(payload.password, user_info["password_hash"] if user_info else None):
         failures.append(time.monotonic())
         raise HTTPException(
@@ -68,8 +82,7 @@ async def login(payload: LoginRequest, db: DbDep, request: Request) -> LoginResp
         )
 
     if user_info.get("tenant_id"):
-        tenant_id = user_info["tenant_id"]
-        tenant_name = user_info["tenant_name"]
+        tenant = await db.get(Tenant, user_info["tenant_id"])
     else:
         tenant = (
             await tenant_for_api_key(db, payload.tenant_key)
@@ -81,23 +94,11 @@ async def login(payload: LoginRequest, db: DbDep, request: Request) -> LoginResp
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="No store found for this account. Seed the database or check the store key.",
             )
-        tenant_id = tenant.id
-        tenant_name = tenant.name
 
     failures.clear()
-    token = _session_token(username, user_info, tenant_id)
     return LoginResponse(
-        token=token,
-        user=UserOut(
-            id=user_info["id"],
-            username=username,
-            name=user_info["name"],
-            role=user_info["role"],
-            role_label=user_info["role_label"],
-            permissions=user_info["permissions"],
-            tenant_id=tenant_id,
-            tenant_name=tenant_name,
-        ),
+        token=_session_token(username, user_info, tenant.id),
+        user=_user_out(username, user_info, tenant),
     )
 
 
@@ -108,7 +109,7 @@ async def register_store(
     store_name = payload.store_name.strip()
     username = payload.admin_username.strip().lower()
 
-    if username in USERS:
+    if await find_user(db, username) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Username '{username}' is already registered.",
@@ -143,55 +144,41 @@ async def register_store(
         omnichannel_strategy=payload.omnichannel_strategy,
     )
     db.add(tenant)
-    await db.commit()
+    try:
+        await db.flush()
+        db.add(
+            StoreUser(
+                id=f"usr-vcod-{secrets.token_hex(8)}",
+                username=username,
+                password_hash=hash_password(payload.password),
+                tenant_id=tenant.id,
+            )
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Username '{username}' is already registered.",
+        ) from None
     await db.refresh(tenant)
-
-    user_id = f"usr-vcod-{secrets.token_hex(4)}"
-    USERS[username] = {
-        "id": user_id,
-        "name": f"{store_name} Admin",
-        "password_hash": hash_password(payload.password),
-        "role": "SYSTEM_ADMIN",
-        "role_label": f"Store Administrator ({store_name})",
-        "permissions": [
-            "orders.view",
-            "calls.trigger",
-            "calls.verify",
-            "approvals.resolve",
-            "sheets.view",
-            "analytics.view",
-            "config.manage",
-            "webhooks.manage",
-            "phone.dial",
-        ],
-        "tenant_id": tenant.id,
-        "tenant_name": tenant.name,
-    }
+    user = await find_user(db, username)
 
     base = str(request.base_url).rstrip("/")
     webhook_url = f"{base}/api/v1/webhooks/orders"
-    token = _session_token(username, USERS[username], tenant.id)
+    token = _session_token(username, user, tenant.id)
 
     return RegisterStoreResponse(
         token=token,
         api_key=raw_api_key,
         tenant=TenantOut.model_validate(tenant),
-        user=UserOut(
-            id=user_id,
-            username=username,
-            name=f"{store_name} Admin",
-            role="SYSTEM_ADMIN",
-            role_label=f"Store Administrator ({store_name})",
-            permissions=USERS[username]["permissions"],
-            tenant_id=tenant.id,
-            tenant_name=tenant.name,
-        ),
+        user=_user_out(username, user, tenant),
         webhook_url=webhook_url,
     )
 
 
 @router.get("/me", response_model=UserOut)
-async def get_me(principal: PrincipalDep) -> UserOut:
+async def get_me(principal: PrincipalDep, db: DbDep) -> UserOut:
     username = principal.username
     if username is None:
         return UserOut(
@@ -205,14 +192,4 @@ async def get_me(principal: PrincipalDep) -> UserOut:
             tenant_name=principal.tenant.name,
         )
 
-    user = USERS[username]
-    return UserOut(
-        id=user["id"],
-        username=username,
-        name=user["name"],
-        role=user["role"],
-        role_label=user["role_label"],
-        permissions=user["permissions"],
-        tenant_id=principal.tenant.id,
-        tenant_name=principal.tenant.name,
-    )
+    return _user_out(username, await find_user(db, username), principal.tenant)
