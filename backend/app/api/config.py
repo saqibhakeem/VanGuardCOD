@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.deps import TenantDep
+from app.api.deps import ViewerDep
 from app.config import get_settings
 from app.schemas import RuntimeConfigOut, TenantOut
 
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/config", tags=["config"])
 
 
 @router.get("", response_model=RuntimeConfigOut)
-async def read_runtime_config(tenant: TenantDep) -> RuntimeConfigOut:
+async def read_runtime_config(tenant: ViewerDep) -> RuntimeConfigOut:
     settings = get_settings()
     return RuntimeConfigOut(
         tenant=TenantOut.model_validate(tenant),

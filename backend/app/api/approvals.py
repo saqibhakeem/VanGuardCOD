@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.agents.runtime import ToolCallRequest
 from app.agents.tools import ToolContext, build_tool_registry
-from app.api.deps import DbDep, TenantDep
+from app.api.deps import ApproverDep, DbDep, ViewerDep
 from app.db.models import (
     ApprovalRequest,
     ApprovalStatus,
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/approvals", tags=["approvals"])
 @router.get("", response_model=list[ApprovalOut])
 async def list_approvals(
     db: DbDep,
-    tenant: TenantDep,
+    tenant: ViewerDep,
     status_filter: str = Query(default=ApprovalStatus.PENDING, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -66,7 +66,7 @@ async def resolve_approval(
     approval_id: str,
     payload: ResolveApprovalRequest,
     db: DbDep,
-    tenant: TenantDep,
+    tenant: ApproverDep,
 ) -> ResolveApprovalResponse:
     approval = await db.scalar(
         select(ApprovalRequest)

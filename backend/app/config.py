@@ -12,7 +12,8 @@ from dotenv import load_dotenv
 MOCK_KEY_VALUES = {"", "test", "mock", "fake", "gsk_test", "none", "null"}
 
 DEFAULT_DATABASE_URL = "sqlite+aiosqlite:///./vanguard_cod.db"
-DEFAULT_TENANT_API_KEY = "vcod_live_demo_key_2026"
+# Published in this repository, so it only works in demo mode.
+PUBLIC_DEMO_API_KEY = "vcod_live_demo_key_2026"
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 _PROJECT_DIR = _BACKEND_DIR.parent
@@ -62,7 +63,11 @@ class Settings:
     environment: str = "development"
     database_url: str = DEFAULT_DATABASE_URL
     groq_api_key: str | None = None
-    default_tenant_api_key: str = DEFAULT_TENANT_API_KEY
+    default_tenant_api_key: str | None = None
+    session_secret: str | None = None
+    session_hours: float = 12.0
+    meta_app_secret: str | None = None
+    whatsapp_verify_token: str | None = None
     stt_model: str = "whisper-large-v3-turbo"
     llm_model: str = "llama-3.3-70b-versatile"
     fast_llm_model: str = "llama-3.1-8b-instant"
@@ -71,9 +76,15 @@ class Settings:
     stt_language: str = "en"
     llm_temperature: float = 0.1
     seed_on_startup: bool = False
-    allow_anonymous_tenant: bool = True
+    allow_anonymous_tenant: bool = False
     call_reconnect_grace_seconds: float = 60.0
     cors_origins: tuple[str, ...] = field(default_factory=lambda: ("*",))
+
+    @property
+    def demo_mode(self) -> bool:
+        """Open access for local demos. Never available when ENVIRONMENT=production."""
+
+        return self.allow_anonymous_tenant and self.environment.lower() != "production"
 
     @property
     def mock_mode(self) -> bool:
@@ -89,8 +100,11 @@ class Settings:
             environment=_env("ENVIRONMENT", "development") or "development",
             database_url=_env("DATABASE_URL", DEFAULT_DATABASE_URL) or DEFAULT_DATABASE_URL,
             groq_api_key=_env("GROQ_API_KEY"),
-            default_tenant_api_key=_env("DEFAULT_TENANT_API_KEY", DEFAULT_TENANT_API_KEY)
-            or DEFAULT_TENANT_API_KEY,
+            default_tenant_api_key=_env("DEFAULT_TENANT_API_KEY"),
+            session_secret=_env("SESSION_SECRET"),
+            session_hours=_env_float("SESSION_HOURS", 12.0),
+            meta_app_secret=_env("META_APP_SECRET"),
+            whatsapp_verify_token=_env("WHATSAPP_VERIFY_TOKEN"),
             stt_model=_env("STT_MODEL", "whisper-large-v3-turbo") or "whisper-large-v3-turbo",
             llm_model=_env("LLM_MODEL", "llama-3.3-70b-versatile") or "llama-3.3-70b-versatile",
             fast_llm_model=_env("FAST_LLM_MODEL", "llama-3.1-8b-instant") or "llama-3.1-8b-instant",
@@ -100,7 +114,7 @@ class Settings:
             stt_language=_env("STT_LANGUAGE", "en") or "en",
             llm_temperature=float(_env("LLM_TEMPERATURE", "0.1") or "0.1"),
             seed_on_startup=_env_bool("SEED_ON_STARTUP", False),
-            allow_anonymous_tenant=_env_bool("ALLOW_ANONYMOUS_TENANT", True),
+            allow_anonymous_tenant=_env_bool("ALLOW_ANONYMOUS_TENANT", False),
             call_reconnect_grace_seconds=_env_float("CALL_RECONNECT_GRACE_SECONDS", 60.0),
             cors_origins=_env_list("CORS_ORIGINS", ("*",)),
         )

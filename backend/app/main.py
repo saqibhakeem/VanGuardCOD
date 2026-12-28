@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,6 +23,11 @@ CONSOLE_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    if settings.demo_mode:
+        logging.getLogger("uvicorn.error").warning(
+            "Demo mode is on: anyone who can reach this server can read and change orders. "
+            "Set ALLOW_ANONYMOUS_TENANT=false before using real customer data."
+        )
     await init_db(seed=settings.seed_on_startup)
     try:
         yield
@@ -41,7 +47,7 @@ def create_app() -> FastAPI:
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
-        allow_credentials=True,
+        allow_credentials="*" not in settings.cors_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )

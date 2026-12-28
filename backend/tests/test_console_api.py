@@ -129,14 +129,17 @@ async def test_auth_login_and_roles(client):
     assert mgr_res.status_code == 200
     assert mgr_res.json()["user"]["role"] == "LOGISTICS_MANAGER"
 
-    me = await client.get("/api/v1/auth/me", headers={"X-User-Role": "manager"})
+    # The signed session decides the role, never a header the caller can type.
+    me = await client.get(
+        "/api/v1/auth/me",
+        headers={
+            "Authorization": f"Bearer {op_body['token']}",
+            "X-User-Role": "manager",
+            "X-SAP-Role": "admin",
+        },
+    )
     assert me.status_code == 200
-    assert me.json()["role"] == "LOGISTICS_MANAGER"
-
-    # Backward compatibility header
-    me_legacy = await client.get("/api/v1/auth/me", headers={"X-SAP-Role": "manager"})
-    assert me_legacy.status_code == 200
-    assert me_legacy.json()["role"] == "LOGISTICS_MANAGER"
+    assert me.json()["role"] == "VERIFICATION_OFFICER"
 
 
 async def test_auth_store_registration(client):
@@ -204,8 +207,11 @@ async def test_cross_tenant_pending_outbound_and_simulator_ringing(client):
     session_id = trig_res.json()["session_id"]
     assert trig_res.json()["store_name"] == "Gul Ahmed Fabrics"
 
-    # Customer phone simulator polls without ANY tenant header
-    phone_res = await client.get("/api/v1/calls/pending-outbound")
+    # Without this store's sign-in, its calls are not visible
+    outsider = await client.get("/api/v1/calls/pending-outbound")
+    assert session_id not in [c["session_id"] for c in outsider.json()]
+
+    phone_res = await client.get("/api/v1/calls/pending-outbound", headers=headers)
     assert phone_res.status_code == 200
     pending_calls = phone_res.json()
     assert len(pending_calls) >= 1
@@ -214,8 +220,10 @@ async def test_cross_tenant_pending_outbound_and_simulator_ringing(client):
     assert target_call["order"]["customer_name"] == "Farhan Saeed"
     assert target_call["order"]["external_order_id"] == "ORD-GUL-99"
 
-    # Phone simulator declines call without tenant header
-    dec_res = await client.post(f"/api/v1/calls/{session_id}/decline")
+    outsider = await client.post(f"/api/v1/calls/{session_id}/decline")
+    assert outsider.status_code == 404
+
+    dec_res = await client.post(f"/api/v1/calls/{session_id}/decline", headers=headers)
     assert dec_res.status_code == 200
     assert dec_res.json()["status"] == "COMPLETED"
 
@@ -250,7 +258,7 @@ async def test_call_timeout_and_retry_schedule(client):
     sess1_id = call1.json()["session_id"]
 
     # 2. Customer does not answer -> Timeout after 25s
-    timeout1 = await client.post(f"/api/v1/calls/{sess1_id}/timeout")
+    timeout1 = await client.post(f"/api/v1/calls/{sess1_id}/timeout", headers=headers)
     assert timeout1.status_code == 200
     t1_data = timeout1.json()
     assert t1_data["order_status"] == "PENDING_RETRY"
@@ -265,7 +273,7 @@ async def test_call_timeout_and_retry_schedule(client):
     assert sess2_id != sess1_id
 
     # 4. Second timeout
-    timeout2 = await client.post(f"/api/v1/calls/{sess2_id}/timeout")
+    timeout2 = await client.post(f"/api/v1/calls/{sess2_id}/timeout", headers=headers)
     assert timeout2.status_code == 200
     assert timeout2.json()["call_attempts"] == 2
     assert timeout2.json()["order_status"] == "PENDING_RETRY"
@@ -273,7 +281,7 @@ async def test_call_timeout_and_retry_schedule(client):
     # 5. Third call & timeout -> should transition to FAILED_CONTACT
     retry2 = await client.post(f"/api/v1/calls/retry-order/{order_id}", headers=headers)
     sess3_id = retry2.json()["session_id"]
-    timeout3 = await client.post(f"/api/v1/calls/{sess3_id}/timeout")
+    timeout3 = await client.post(f"/api/v1/calls/{sess3_id}/timeout", headers=headers)
     assert timeout3.status_code == 200
     t3_data = timeout3.json()
     assert t3_data["call_attempts"] == 3
@@ -293,7 +301,7 @@ async def test_call_timeout_and_retry_schedule(client):
     ingest2 = await client.post("/api/v1/webhooks/orders", json=order_payload2, headers=headers)
     o2_id = ingest2.json()["order"]["id"]
     call_o2 = await client.post(f"/api/v1/calls/trigger-outbound/{o2_id}", headers=headers)
-    await client.post(f"/api/v1/calls/{call_o2.json()['session_id']}/timeout")
+    await client.post(f"/api/v1/calls/{call_o2.json()['session_id']}/timeout", headers=headers)
 
     # Dispatch retries with force=True
     dispatch = await client.post("/api/v1/calls/dispatch-retries?force=true", headers=headers)

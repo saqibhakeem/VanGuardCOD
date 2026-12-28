@@ -302,10 +302,10 @@
       <div class="section">
         <div class="section-title"><span>Connection</span></div>
         <div class="field">
-          <label for="apiKey">Tenant API key</label>
-          <input id="apiKey" type="password" value="vcod_live_demo_key_2026" autocomplete="off" spellcheck="false">
+          <label for="apiKey">Store API key</label>
+          <input id="apiKey" type="password" autocomplete="off" spellcheck="false">
         </div>
-        <div class="hint">Leave blank when anonymous demo mode is enabled. The key is sent as a query parameter on the WebSocket because browsers cannot set custom headers there.</div>
+        <div class="hint">Leave blank if you are signed in to the console in this browser.</div>
       </div>
 
       <div class="section">
@@ -645,11 +645,11 @@
         hideRing();
         const order = pending.order || {};
         state.sessionId = pending.session_id;
-        state.wsUrl = buildWsUrl(pending.ws_url);
+        state.wsUrl = pending.ws_url;
         state.muted = false;
         els.muteBtn.textContent = 'Mute mic';
         els.sessionId.textContent = state.sessionId;
-        els.wsUrl.textContent = state.wsUrl.replace(/api_key=[^&]+/, 'api_key=***');
+        els.wsUrl.textContent = state.wsUrl.replace(/ticket=[^&]+/, 'ticket=***');
         els.modeLabel.textContent = pending.direction === 'INBOUND_RESCUE' ? 'Inbound rescue' : 'Outbound verification';
         els.resumedBadge.textContent = 'no';
         setOrder(order);
@@ -1207,18 +1207,17 @@
         });
       }
 
-      function buildWsUrl(raw) {
-        const key = els.apiKey.value.trim();
-        if (!key) return raw;
-        const url = new URL(raw);
-        url.searchParams.set('api_key', key);
-        return url.toString();
-      }
-
       function authHeaders(extra) {
         const key = els.apiKey.value.trim();
         const headers = Object.assign({}, extra || {});
-        if (key) headers['X-Tenant-API-Key'] = key;
+        if (key) {
+          headers['X-Tenant-API-Key'] = key;
+        } else {
+          try {
+            const token = localStorage.getItem('vanguardcod.token');
+            if (token) headers.Authorization = 'Bearer ' + token;
+          } catch (_) {}
+        }
         return headers;
       }
 
@@ -1298,11 +1297,11 @@
           if (!response.ok) throw new Error(await readError(response));
           const data = await response.json();
           state.sessionId = data.session_id;
-          state.wsUrl = buildWsUrl(data.ws_url);
+          state.wsUrl = data.ws_url;
           state.muted = false;
           els.muteBtn.textContent = 'Mute mic';
           els.sessionId.textContent = state.sessionId;
-          els.wsUrl.textContent = state.wsUrl.replace(/api_key=[^&]+/, 'api_key=***');
+          els.wsUrl.textContent = state.wsUrl.replace(/ticket=[^&]+/, 'ticket=***');
           els.modeLabel.textContent = data.direction === 'INBOUND_RESCUE' ? 'Inbound rescue' : 'Outbound verification';
           els.resumedBadge.textContent = 'no';
           setOrder(data.order);

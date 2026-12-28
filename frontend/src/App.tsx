@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { api, getTenantKey, setTenantKey } from "./api";
+import { api, setSessionEndedHandler, setSessionToken } from "./api";
 import { ApprovalDrawer } from "./components/ApprovalDrawer";
 import { ApprovalGate } from "./components/ApprovalGate";
 import { ConfigView } from "./components/ConfigView";
@@ -37,27 +37,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
       const raw = window.localStorage.getItem("vanguardcod.user");
-      if (raw) return JSON.parse(raw) as User;
-      const params = new URLSearchParams(window.location.search);
-      if (params.get("demo") === "1" || params.get("autologin") === "1") {
-        return {
-          id: "02c10353-c749-403f-8568-d57f3077ffd3",
-          username: "admin",
-          name: "Saqib Store Admin",
-          role: "SYSTEM_ADMIN",
-          role_label: "Store Owner & Administrator",
-          permissions: [
-            "orders.view",
-            "orders.call",
-            "approvals.view",
-            "approvals.resolve",
-            "config.view",
-            "config.edit",
-          ],
-          tenant_id: "02c10353-c749-403f-8568-d57f3077ffd3",
-          tenant_name: "Karachi Threads & Luxury Pret",
-        };
-      }
+      if (raw && window.localStorage.getItem("vanguardcod.token")) return JSON.parse(raw) as User;
       return null;
     } catch {
       return null;
@@ -74,7 +54,6 @@ export default function App() {
     } catch {}
     return "operations";
   });
-  const [apiKey] = useState(getTenantKey());
   const [orders, setOrders] = useState<Order[]>([]);
   const [sessions, setSessions] = useState<CallSessionSummary[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -106,6 +85,8 @@ export default function App() {
   const [dispatchingRetries, setDispatchingRetries] = useState(false);
   const [toast, setToast] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
+  const signedInAs = currentUser?.id;
+
   const refresh = useCallback(async (spinner = false) => {
     if (spinner) setLoading(true);
     setRefreshing(true);
@@ -133,11 +114,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setTenantKey(apiKey);
+    if (!signedInAs) return;
     void refresh(true);
     const handle = window.setInterval(() => void refresh(false), 4000);
     return () => window.clearInterval(handle);
-  }, [apiKey, refresh]);
+  }, [signedInAs, refresh]);
 
   useEffect(() => {
     if (!toast) return;
@@ -146,10 +127,10 @@ export default function App() {
   }, [toast]);
 
   const handleLoginSuccess = (user: User, token: string) => {
+    setSessionToken(token);
     setCurrentUser(user);
     try {
       window.localStorage.setItem("vanguardcod.user", JSON.stringify(user));
-      window.localStorage.setItem("vanguardcod.token", token);
     } catch {
       // Ignored
     }
@@ -159,16 +140,29 @@ export default function App() {
     });
   };
 
-  const handleLogout = () => {
+  const signOut = useCallback((kind: "ok" | "error", text: string) => {
+    setSessionToken("");
     setCurrentUser(null);
+    setOrders([]);
+    setSessions([]);
+    setApprovals([]);
+    setConfig(null);
+    setDataError(null);
     try {
       window.localStorage.removeItem("vanguardcod.user");
-      window.localStorage.removeItem("vanguardcod.token");
     } catch {
       // Ignored
     }
-    setToast({ kind: "ok", text: "Signed out of VanguardCOD Store Portal." });
-  };
+    setToast({ kind, text });
+  }, []);
+
+  const handleLogout = () => signOut("ok", "Signed out of VanguardCOD Store Portal.");
+
+  useEffect(() => {
+    setSessionEndedHandler(() =>
+      signOut("error", "Your session has ended. Sign in again."),
+    );
+  }, [signOut]);
 
   const selectedOrder =
     orders.find((order) => order.id === selectedOrderId) ?? orders[0] ?? null;
@@ -277,9 +271,32 @@ export default function App() {
     }
   };
 
+  const toastMessage = toast ? (
+    <div
+      role="status"
+      className={`fixed bottom-5 left-5 z-[70] max-w-md px-4 py-3 rounded-lg shadow-xl border text-xs font-medium flex items-center gap-2 ${
+        toast.kind === "ok"
+          ? "bg-slate-900 text-white border-slate-700"
+          : "bg-red-900 text-white border-red-700"
+      }`}
+    >
+      {toast.kind === "ok" ? (
+        <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+      ) : (
+        <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
+      )}
+      <span>{toast.text}</span>
+    </div>
+  ) : null;
+
   // If user is not authenticated, show Modern B2B SaaS Login & Registration Screen
   if (!currentUser) {
-    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <>
+        <LoginView onLoginSuccess={handleLoginSuccess} />
+        {toastMessage}
+      </>
+    );
   }
 
   return (
@@ -397,7 +414,6 @@ export default function App() {
         {view === "config" ? (
           <ConfigView
             config={config}
-            apiKey={apiKey}
             onOpenWebhook={() => setWebhookOpen(true)}
           />
         ) : null}
@@ -423,24 +439,7 @@ export default function App() {
         error={approvalError}
       />
 
-      {/* Toast Notification */}
-      {toast ? (
-        <div
-          role="status"
-          className={`fixed bottom-5 left-5 z-[70] max-w-md px-4 py-3 rounded-lg shadow-xl border text-xs font-medium flex items-center gap-2 ${
-            toast.kind === "ok"
-              ? "bg-slate-900 text-white border-slate-700"
-              : "bg-red-900 text-white border-red-700"
-          }`}
-        >
-          {toast.kind === "ok" ? (
-            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-          ) : (
-            <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
-          )}
-          <span>{toast.text}</span>
-        </div>
-      ) : null}
+      {toastMessage}
     </div>
   );
 }

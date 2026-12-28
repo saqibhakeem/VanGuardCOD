@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import Request
 from sqlalchemy import select
 
-from app.api.deps import build_ws_url
+from app.api.deps import build_ws_url, public_base_url
 from app.db.models import CallDirection, CallSession, CallStatus, ChannelChoice, OmnichannelStrategy, Order, OrderStatus, Tenant, utcnow
 from app.db.session import get_session_factory
 from app.schemas import OrderOut
@@ -55,10 +55,9 @@ async def dispatch_twilio_voice_call(
             current_order.verification_channel = "VOICE"
 
         # Build public host URLs for Twilio
-        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "127.0.0.1:8100"
-        scheme = "https" if request.headers.get("x-forwarded-proto") == "https" else "http"
-        twiml_url = f"{scheme}://{host}/api/v1/twilio/voice/{session.id}/twiml"
-        status_url = f"{scheme}://{host}/api/v1/twilio/voice/{session.id}/status"
+        base_url = public_base_url(request)
+        twiml_url = f"{base_url}/api/v1/twilio/voice/{session.id}/twiml"
+        status_url = f"{base_url}/api/v1/twilio/voice/{session.id}/status"
 
         # Place call using Twilio REST API
         tw_client = TwilioClient(

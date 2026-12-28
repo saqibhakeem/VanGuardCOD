@@ -60,7 +60,7 @@ async def test_webhook_ingests_order_and_queues_outbound_session(client):
     assert body["rto"]["missing_components"] == ["verified_landmark"]
     assert body["call_session"]["direction"] == "OUTBOUND_VERIFY"
     assert body["session_id"] == body["call_session"]["id"]
-    assert body["ws_url"].endswith(f"/ws/call/{body['session_id']}")
+    assert f"/ws/call/{body['session_id']}?ticket=" in body["ws_url"]
 
     listing = await client.get("/api/v1/orders", headers=TENANT_HEADERS)
     assert len(listing.json()) == 5
@@ -256,7 +256,7 @@ async def test_pending_outbound_listing_and_decline(client):
     pending = await client.get("/api/v1/calls/pending-outbound", headers=TENANT_HEADERS)
     assert pending.status_code == 200
     assert [item["session_id"] for item in pending.json()] == [session_id]
-    assert pending.json()[0]["ws_url"].endswith(f"/ws/call/{session_id}")
+    assert f"/ws/call/{session_id}?ticket=" in pending.json()[0]["ws_url"]
 
     declined = await client.post(
         f"/api/v1/calls/{session_id}/decline", headers=TENANT_HEADERS

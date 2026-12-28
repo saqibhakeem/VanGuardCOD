@@ -1,30 +1,32 @@
 const API_PREFIX = "/api/v1";
-const STORAGE_KEY = "vanguardcod.tenantKey";
+const TOKEN_KEY = "vanguardcod.token";
 
-export const DEFAULT_API_KEY = "vcod_live_demo_key_2026";
+let sessionToken = readStoredToken();
+let onSessionEnded: () => void = () => {};
 
-let tenantKey = readStoredKey();
-
-function readStoredKey(): string {
+function readStoredToken(): string {
   try {
-    return window.localStorage.getItem(STORAGE_KEY) ?? DEFAULT_API_KEY;
+    return window.localStorage.getItem(TOKEN_KEY) ?? "";
   } catch {
-    return DEFAULT_API_KEY;
+    return "";
   }
 }
 
-export function getTenantKey(): string {
-  return tenantKey;
-}
-
-export function setTenantKey(value: string): void {
-  tenantKey = value.trim();
+export function setSessionToken(value: string): void {
+  sessionToken = value;
   try {
-    if (tenantKey) window.localStorage.setItem(STORAGE_KEY, tenantKey);
-    else window.localStorage.removeItem(STORAGE_KEY);
+    if (value) window.localStorage.setItem(TOKEN_KEY, value);
+    else window.localStorage.removeItem(TOKEN_KEY);
+    // Earlier versions kept the store key in the browser.
+    window.localStorage.removeItem("vanguardcod.tenantKey");
   } catch {
     return;
   }
+}
+
+/** Runs when the server no longer accepts the current sign-in. */
+export function setSessionEndedHandler(handler: () => void): void {
+  onSessionEnded = handler;
 }
 
 export class ApiError extends Error {
@@ -55,7 +57,8 @@ function describeDetail(detail: unknown): string {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  if (tenantKey) headers.set("X-Tenant-API-Key", tenantKey);
+  const sentToken = sessionToken;
+  if (sentToken) headers.set("Authorization", `Bearer ${sentToken}`);
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -63,6 +66,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const response = await fetch(`${API_PREFIX}${path}`, { ...init, headers });
   if (!response.ok) {
+    // A late reply to an old sign-in must not end a newer one.
+    if (response.status === 401 && sentToken && sentToken === sessionToken) onSessionEnded();
     let message = response.statusText || `HTTP ${response.status}`;
     try {
       const body = (await response.json()) as { detail?: unknown };
@@ -84,13 +89,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return (await response.json()) as T;
-}
-
-export function withApiKey(wsUrl: string): string {
-  if (!tenantKey) return wsUrl;
-  const url = new URL(wsUrl);
-  url.searchParams.set("api_key", tenantKey);
-  return url.toString();
 }
 
 export const api = {
@@ -179,11 +177,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getMe: (role?: string) => {
-    const headers: Record<string, string> = {};
-    if (role) headers["X-User-Role"] = role;
-    return request<import("./types").User>("/auth/me", { headers });
-  },
+  getMe: () => request<import("./types").User>("/auth/me"),
 
   getChannelConfig: () =>
     request<import("./types").ChannelConfig>("/channels/config"),

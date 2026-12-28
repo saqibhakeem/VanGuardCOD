@@ -6,13 +6,12 @@ import logging
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 
-from app.api.deps import DbDep, TenantDep, build_ws_url
-from app.config import get_settings
+from app.api.deps import CallerDep, CallHandlerDep, DbDep, ViewerDep, build_ws_url
 from app.db.models import (
     CallDirection,
     CallSession,
@@ -32,7 +31,7 @@ from app.schemas import (
     OrderOut,
     RetryDispatchResponse,
 )
-from app.security import hash_api_key, normalize_phone
+from app.security import normalize_phone
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -64,7 +63,7 @@ async def trigger_outbound_call(
     order_id: str,
     request: Request,
     db: DbDep,
-    tenant: TenantDep,
+    tenant: CallerDep,
     channel: str | None = Query(default=None),
 ) -> CallTriggerResponse:
     order = await db.scalar(
@@ -139,10 +138,15 @@ async def dispatch_verification_channel(
     order_id: str,
     request: Request,
     db: DbDep,
-    tenant: TenantDep,
+    tenant: CallerDep,
     channel: str | None = Query(default=None),
 ) -> CallTriggerResponse:
     """Omnichannel dispatch: dynamically routes between Twilio Voice and WhatsApp Chat Agent."""
+    order = await db.scalar(
+        select(Order).where(Order.id == order_id, Order.tenant_id == tenant.id)
+    )
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="order not found")
     from app.services.omnichannel import dispatch_order_verification
     res = await dispatch_order_verification(
         order_id=order_id,
@@ -151,14 +155,14 @@ async def dispatch_verification_channel(
         preferred_channel=channel.upper() if channel else None,
     )
     session = await db.scalar(select(CallSession).where(CallSession.id == res["session_id"]))
-    order = await db.scalar(select(Order).where(Order.id == order_id))
+    await db.refresh(order)
     return _trigger_payload(request, session, order, store_name=tenant.name)
 
 
 @router.get("/sessions", response_model=list[CallSessionSummaryOut])
 async def list_call_sessions(
     db: DbDep,
-    tenant: TenantDep,
+    tenant: ViewerDep,
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[CallSessionSummaryOut]:
     rows = (
@@ -194,26 +198,9 @@ async def list_call_sessions(
 async def list_pending_outbound_calls(
     request: Request,
     db: DbDep,
-    x_tenant_api_key: Annotated[str | None, Header(alias="X-Tenant-API-Key")] = None,
+    tenant: CallHandlerDep,
     phone: Annotated[str | None, Query()] = None,
 ) -> list[CallTriggerResponse]:
-    settings = get_settings()
-    tenant: Tenant | None = None
-    if x_tenant_api_key:
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(x_tenant_api_key))
-        )
-        if tenant is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="invalid tenant API key",
-            )
-    elif not settings.allow_anonymous_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Tenant-API-Key header is required",
-        )
-
     query = (
         select(CallSession)
         .where(
@@ -223,8 +210,7 @@ async def list_pending_outbound_calls(
         .order_by(CallSession.created_at.desc())
         .limit(20)
     )
-    if tenant is not None:
-        query = query.where(CallSession.tenant_id == tenant.id)
+    query = query.where(CallSession.tenant_id == tenant.id)
 
     sessions = (await db.scalars(query)).all()
     pending = [session for session in sessions if not session.transcript]
@@ -274,28 +260,10 @@ async def list_pending_outbound_calls(
 async def decline_call(
     session_id: str,
     db: DbDep,
-    x_tenant_api_key: Annotated[str | None, Header(alias="X-Tenant-API-Key")] = None,
+    tenant: CallHandlerDep,
 ) -> CallDeclineResponse:
-    settings = get_settings()
-    tenant: Tenant | None = None
-    if x_tenant_api_key:
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(x_tenant_api_key))
-        )
-        if tenant is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="invalid tenant API key",
-            )
-    elif not settings.allow_anonymous_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Tenant-API-Key header is required",
-        )
-
     query = select(CallSession).where(CallSession.id == session_id)
-    if tenant is not None:
-        query = query.where(CallSession.tenant_id == tenant.id)
+    query = query.where(CallSession.tenant_id == tenant.id)
 
     session = await db.scalar(query)
     if session is None:
@@ -325,35 +293,16 @@ async def start_inbound_call(
     payload: InboundStartRequest,
     request: Request,
     db: DbDep,
-    x_tenant_api_key: Annotated[str | None, Header(alias="X-Tenant-API-Key")] = None,
+    tenant: CallHandlerDep,
 ) -> CallTriggerResponse:
-    settings = get_settings()
-    tenant: Tenant | None = None
-    if x_tenant_api_key:
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(x_tenant_api_key))
-        )
-        if tenant is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="invalid tenant API key",
-            )
-    elif not settings.allow_anonymous_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Tenant-API-Key header is required",
-        )
-
     order: Order | None = None
     if payload.order_id is not None:
         query = select(Order).where(Order.id == payload.order_id)
-        if tenant is not None:
-            query = query.where(Order.tenant_id == tenant.id)
+        query = query.where(Order.tenant_id == tenant.id)
         order = await db.scalar(query)
     elif payload.caller_phone is not None:
         query = select(Order).where(Order.customer_phone == payload.caller_phone)
-        if tenant is not None:
-            query = query.where(Order.tenant_id == tenant.id)
+        query = query.where(Order.tenant_id == tenant.id)
         order = await db.scalar(query.order_by(Order.created_at.desc()).limit(1))
 
     if order is None:
@@ -390,28 +339,10 @@ async def start_inbound_call(
 async def timeout_call(
     session_id: str,
     db: DbDep,
-    x_tenant_api_key: Annotated[str | None, Header(alias="X-Tenant-API-Key")] = None,
+    tenant: CallHandlerDep,
 ) -> CallTimeoutResponse:
-    settings = get_settings()
-    tenant: Tenant | None = None
-    if x_tenant_api_key:
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(x_tenant_api_key))
-        )
-        if tenant is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="invalid tenant API key",
-            )
-    elif not settings.allow_anonymous_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Tenant-API-Key header is required",
-        )
-
     query = select(CallSession).where(CallSession.id == session_id)
-    if tenant is not None:
-        query = query.where(CallSession.tenant_id == tenant.id)
+    query = query.where(CallSession.tenant_id == tenant.id)
 
     session = await db.scalar(query)
     if session is None:
@@ -466,28 +397,10 @@ async def retry_order_call(
     order_id: str,
     request: Request,
     db: DbDep,
-    x_tenant_api_key: Annotated[str | None, Header(alias="X-Tenant-API-Key")] = None,
+    tenant: CallerDep,
 ) -> CallTriggerResponse:
-    settings = get_settings()
-    tenant: Tenant | None = None
-    if x_tenant_api_key:
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(x_tenant_api_key))
-        )
-        if tenant is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="invalid tenant API key",
-            )
-    elif not settings.allow_anonymous_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Tenant-API-Key header is required",
-        )
-
     query = select(Order).where(Order.id == order_id)
-    if tenant is not None:
-        query = query.where(Order.tenant_id == tenant.id)
+    query = query.where(Order.tenant_id == tenant.id)
     order = await db.scalar(query)
     if order is None:
         raise HTTPException(
@@ -534,25 +447,12 @@ async def retry_order_call(
 @router.post("/dispatch-retries", response_model=RetryDispatchResponse)
 async def dispatch_due_retries(
     db: DbDep,
-    x_tenant_api_key: Annotated[str | None, Header(alias="X-Tenant-API-Key")] = None,
+    tenant: CallerDep,
     force: Annotated[bool, Query()] = True,
 ) -> RetryDispatchResponse:
-    settings = get_settings()
-    tenant: Tenant | None = None
-    if x_tenant_api_key:
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(x_tenant_api_key))
-        )
-    elif not settings.allow_anonymous_tenant:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="X-Tenant-API-Key header is required",
-        )
-
     now = utcnow()
     query = select(Order).where(Order.status == OrderStatus.PENDING_RETRY)
-    if tenant is not None:
-        query = query.where(Order.tenant_id == tenant.id)
+    query = query.where(Order.tenant_id == tenant.id)
     if not force:
         query = query.where(Order.next_retry_at <= now)
 

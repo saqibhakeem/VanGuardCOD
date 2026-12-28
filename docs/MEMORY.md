@@ -36,8 +36,8 @@
 - **Rationale:** Keeps the agent runtime free of database imports and guarantees that no mutation happens before an operator decision. Rebuilding the registry from persisted arguments makes the approval endpoint stateless and safe across worker restarts.
 
 ### ADR-007: Tenant Auth Fallback for Local Demo
-- **Decision:** `X-Tenant-API-Key` selects the tenant via SHA-256 hash lookup. When the header is absent and `ALLOW_ANONYMOUS_TENANT=true` (default in development), requests resolve to the seeded default tenant; an unknown key always returns `401`.
-- **Rationale:** Keeps browser demos and tests trivial while every query still filters by the resolved `tenant_id`. Set `ALLOW_ANONYMOUS_TENANT=false` for production.
+- **Decision:** Every request needs a signed console session (`Authorization: Bearer`) or a store key (`X-Tenant-API-Key`, looked up by SHA-256 hash). The role's permissions are checked on each route. `ALLOW_ANONYMOUS_TENANT=true` (off by default, ignored in production) is demo mode: requests without credentials resolve to the seeded store only.
+- **Rationale:** Every query filters by the resolved `tenant_id`, so one store never sees another's data. Call WebSockets use a one-hour signed ticket in `ws_url`; Twilio and Meta webhooks are checked by signature.
 
 ### ADR-008: Single-Writer Audio Session Controller
 - **Decision:** `AudioSessionController` owns one outbound JSON queue and one asynchronous sender task. Receive, speaker, and agent work never call `websocket.send_json` directly. All database writes inside a call are serialized through one `asyncio.Lock`, and telemetry commits run under `asyncio.shield` so a barge-in cancellation cannot interrupt a transaction.
@@ -105,7 +105,7 @@
 - `POST /api/v1/approvals/{approval_id}/resolve`: applies or rejects the paused mutation, returns order and session snapshots.
 
 ### 3.3 Behavioral Notes
-- Seeded demo tenant key: `vcod_live_demo_key_2026` from `DEFAULT_TENANT_API_KEY`.
+- `vcod_live_demo_key_2026` is public, so it is accepted in demo mode only.
 - Seeded risk scores: ORD-9042 = 33, ORD-9043 = 45, ORD-9044 = 84, ORD-9045 = 70.
 - `confirm_cod_order` is dynamically gated when the order COD exceeds `max_auto_approve_cod`; price/city modification and address reroute are always gated.
 - Rejected approvals restore the order to `PENDING_CALL` without applying the proposed arguments; approved confirmations set `VERIFIED`.
@@ -182,14 +182,14 @@ The backend loads `backend/.env` first, then a project-root `.env` as fallback, 
 ```ini
 GROQ_API_KEY=gsk_your_key_here
 DATABASE_URL=sqlite+aiosqlite:///./vanguard_cod.db
-DEFAULT_TENANT_API_KEY=vcod_live_demo_key_2026
+DEFAULT_TENANT_API_KEY=
 STT_MODEL=whisper-large-v3-turbo
 STT_LANGUAGE=en
 LLM_MODEL=llama-3.3-70b-versatile
 TTS_MODEL=canopylabs/orpheus-v1-english
 TTS_DEFAULT_VOICE=troy
 CALL_RECONNECT_GRACE_SECONDS=60
-ALLOW_ANONYMOUS_TENANT=true
+ALLOW_ANONYMOUS_TENANT=false
 SEED_ON_STARTUP=false
 CORS_ORIGINS=*
 ```

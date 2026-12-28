@@ -15,7 +15,7 @@ import {
 import { useState } from "react";
 import type { FormEvent } from "react";
 
-import { api, setTenantKey } from "../api";
+import { api } from "../api";
 import type {
   ChannelChoice,
   OmnichannelStrategy,
@@ -172,7 +172,6 @@ export function LoginView({ onLoginSuccess }: Props) {
         omnichannel_strategy: omnichannelStrategy,
       });
 
-      setTenantKey(res.api_key);
       setRegisteredData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Store registration failed.");

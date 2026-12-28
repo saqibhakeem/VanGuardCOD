@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, withApiKey } from "../api";
+import { api } from "../api";
 import { CallAudio, pcm16ToBase64 } from "../lib/audio";
 import type {
   ActiveCall,
@@ -358,14 +358,14 @@ export function useCallSession({ onActivity }: Options = {}) {
       setNow(Date.now());
       updateCall({
         sessionId: trigger.session_id,
-        wsUrl: withApiKey(trigger.ws_url),
+        wsUrl: trigger.ws_url,
         direction: trigger.direction,
         order: trigger.order,
         resumed: false,
         startedAt: Date.now(),
       });
       await prepareAudio();
-      openSocket(withApiKey(trigger.ws_url));
+      openSocket(trigger.ws_url);
     },
     [openSocket, prepareAudio, reset, updateCall, updatePhase],
   );

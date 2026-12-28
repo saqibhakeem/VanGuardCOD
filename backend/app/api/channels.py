@@ -12,7 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import DbDep, OptionalTenantDep, TenantDep
+from app.api.deps import ConfigDep, DbDep, OptionalConfigDep, ViewerDep
 from app.db.models import Tenant
 from app.schemas import (
     ChannelConfigOut,
@@ -29,7 +29,7 @@ router = APIRouter(prefix="/channels", tags=["channels"])
 
 
 @router.get("/config", response_model=ChannelConfigOut)
-async def get_channel_config(tenant: TenantDep) -> ChannelConfigOut:
+async def get_channel_config(tenant: ViewerDep) -> ChannelConfigOut:
     """Retrieve current store communication channels configuration."""
     return ChannelConfigOut(
         channel_choice=tenant.channel_choice,
@@ -50,7 +50,7 @@ async def get_channel_config(tenant: TenantDep) -> ChannelConfigOut:
 async def update_channel_config(
     payload: ChannelConfigRequest,
     db: DbDep,
-    tenant: TenantDep,
+    tenant: ConfigDep,
 ) -> ChannelConfigOut:
     """Update store communication channels and BYOK provider credentials."""
     tenant.channel_choice = payload.channel_choice
@@ -97,7 +97,7 @@ async def update_channel_config(
 async def test_twilio_connection(
     payload: TestTwilioRequest,
     db: DbDep,
-    tenant: OptionalTenantDep = None,
+    tenant: OptionalConfigDep = None,
 ) -> TestTwilioResponse:
     """Validate Twilio Account SID and Auth Token against Twilio Accounts API."""
     client = TwilioClient(
@@ -122,7 +122,7 @@ async def test_twilio_connection(
 async def test_whatsapp_connection(
     payload: TestWhatsAppRequest,
     db: DbDep,
-    tenant: OptionalTenantDep = None,
+    tenant: OptionalConfigDep = None,
 ) -> TestWhatsAppResponse:
     """Validate WhatsApp Cloud API or Twilio WhatsApp credentials."""
     if payload.provider == "TWILIO":

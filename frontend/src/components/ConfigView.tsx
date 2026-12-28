@@ -34,7 +34,6 @@ import { Button, INPUT_CLASS, SectionLabel, SELECT_CLASS } from "./ui";
 
 interface Props {
   config: RuntimeConfig | null;
-  apiKey: string;
   onOpenWebhook: () => void;
 }
 
@@ -108,10 +107,9 @@ function CodeBlock({ code, label }: { code: string; label: string }) {
   );
 }
 
-export function ConfigView({ config, apiKey, onOpenWebhook }: Props) {
+export function ConfigView({ config, onOpenWebhook }: Props) {
   const origin = window.location.origin;
   const wsOrigin = origin.replace(/^http/, "ws");
-  const maskedKey = apiKey || "<tenant key>";
 
   const [channelData, setChannelData] = useState<ChannelConfig | null>(null);
   const [channelChoice, setChannelChoice] = useState<ChannelChoice>("BOTH");
@@ -222,7 +220,7 @@ export function ConfigView({ config, apiKey, onOpenWebhook }: Props) {
 
   const webhookCurl = `curl -X POST ${origin}/api/v1/webhooks/orders \\
   -H "Content-Type: application/json" \\
-  -H "X-Tenant-API-Key: ${maskedKey}" \\
+  -H "X-Tenant-API-Key: <your store key>" \\
   -d '{
     "external_order_id": "ORD-9500",
     "customer_name": "Sana Malik",
@@ -627,7 +625,7 @@ tts_audio, clear_audio, telemetry, call_ended`;
 
       <Card title="WebSocket wire protocol" icon={Server}>
         <Row label="Endpoint" value={`${wsOrigin}/ws/call/{session_id}`} />
-        <Row label="Auth" value="?api_key=<tenant key>" />
+        <Row label="Auth" value="?ticket=<from ws_url>" />
         <CodeBlock code={wsFrames} label="Frames" />
       </Card>
 

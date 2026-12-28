@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import select
 
-from app.api.deps import DbDep, TenantDep, build_ws_url
+from app.api.deps import DbDep, IngestDep, build_ws_url
 from app.db.models import (
     CallDirection,
     CallSession,
@@ -24,7 +24,7 @@ async def ingest_order(
     payload: OrderCreate,
     request: Request,
     db: DbDep,
-    tenant: TenantDep,
+    tenant: IngestDep,
 ) -> OrderIngestResponse:
     existing = await db.scalar(
         select(Order).where(

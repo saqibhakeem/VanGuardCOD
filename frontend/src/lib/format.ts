@@ -36,7 +36,7 @@ export function shortId(value: string | null | undefined): string {
 
 export function maskUrl(value: string | null | undefined): string {
   if (!value) return "-";
-  return value.replace(/api_key=[^&]+/, "api_key=***");
+  return value.replace(/(ticket|api_key)=[^&]+/, "$1=***");
 }
 
 export function humanize(value: string): string {

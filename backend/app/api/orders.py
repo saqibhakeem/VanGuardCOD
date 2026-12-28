@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import select
 
-from app.api.deps import DbDep, TenantDep
+from app.api.deps import DbDep, ViewerDep
 from app.db.models import Order, OrderStatus
 from app.schemas import OrderOut
 
@@ -17,7 +17,7 @@ STATUS_PATTERN = "^(PENDING_CALL|CALLING|VERIFIED|CANCELLED|RESCHEDULED|NEEDS_AP
 @router.get("", response_model=list[OrderOut])
 async def list_orders(
     db: DbDep,
-    tenant: TenantDep,
+    tenant: ViewerDep,
     status_filter: str | None = Query(default=None, alias="status", pattern=STATUS_PATTERN),
     external_order_id: str | None = Query(default=None, max_length=64),
     phone: str | None = Query(default=None, max_length=32),
@@ -48,7 +48,7 @@ async def list_orders(
 
 
 @router.get("/{order_id}", response_model=OrderOut)
-async def get_order(order_id: str, db: DbDep, tenant: TenantDep) -> OrderOut:
+async def get_order(order_id: str, db: DbDep, tenant: ViewerDep) -> OrderOut:
     order = await db.scalar(
         select(Order).where(Order.id == order_id, Order.tenant_id == tenant.id)
     )

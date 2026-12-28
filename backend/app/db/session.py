@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
@@ -15,7 +16,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from app.config import get_settings
+from app.config import PUBLIC_DEMO_API_KEY, get_settings
 from app.db.models import (
     ApprovalRequest,
     Base,
@@ -156,10 +157,24 @@ async def init_db(*, seed: bool = True, reset: bool = False) -> None:
         except Exception:
             pass
 
-    if seed:
-        factory = get_session_factory()
-        async with factory() as session:
+    async with get_session_factory()() as session:
+        await replace_public_key(session)
+        if seed:
             await seed_database(session)
+
+
+async def replace_public_key(session: AsyncSession) -> None:
+    """Swap the published demo key for the configured one in an existing database."""
+
+    key = get_settings().default_tenant_api_key
+    if not key or key == PUBLIC_DEMO_API_KEY:
+        return
+    tenant = await session.scalar(
+        select(Tenant).where(Tenant.api_key_hash == hash_api_key(PUBLIC_DEMO_API_KEY))
+    )
+    if tenant is not None:
+        tenant.api_key_hash = hash_api_key(key)
+        await session.commit()
 
 
 async def seed_database(session: AsyncSession) -> bool:
@@ -170,9 +185,14 @@ async def seed_database(session: AsyncSession) -> bool:
         return False
 
     settings = get_settings()
+    # With no key configured, the seeded store is reached by signing in only.
+    key = settings.default_tenant_api_key or (
+        PUBLIC_DEMO_API_KEY if settings.demo_mode else secrets.token_urlsafe(32)
+    )
     tenant = Tenant(
+        id="default",
         name="Karachi Threads & Textiles",
-        api_key_hash=hash_api_key(settings.default_tenant_api_key),
+        api_key_hash=hash_api_key(key),
         default_language="en",
         voice_persona=settings.tts_default_voice,
         max_auto_approve_cod=25000.0,

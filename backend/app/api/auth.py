@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import secrets
-from typing import Annotated
+import time
+from collections import deque
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, status
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import DbDep, get_current_tenant
+from app.api.deps import DbDep, PrincipalDep, home_tenant, tenant_for_api_key
 from app.config import get_settings
 from app.db.models import Tenant
 from app.schemas import (
@@ -21,75 +20,48 @@ from app.schemas import (
     TenantOut,
     UserOut,
 )
-from app.security import hash_api_key, hash_password, verify_password
+from app.security import hash_api_key, hash_password, sign_token, verify_password
+from app.users import USERS
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _demo_password_hash(username: str) -> str | None:
-    """Hash the demo password from the environment. The account is off when it is unset."""
-
-    password = os.getenv(f"DEMO_{username.upper()}_PASSWORD", "").strip()
-    return hash_password(password) if password else None
+FAILED_LOGIN_LIMIT = 8
+FAILED_LOGIN_WINDOW_SECONDS = 600
+_failed_logins: dict[tuple[str, str], deque[float]] = {}
 
 
-USERS: dict[str, dict] = {
-    "operator": {
-        "id": "usr-vcod-op-101",
-        "name": "Farhan Ahmed",
-        "password_hash": _demo_password_hash("operator"),
-        "role": "VERIFICATION_OFFICER",
-        "role_label": "COD Verification Specialist",
-        "permissions": [
-            "orders.view",
-            "calls.trigger",
-            "calls.verify",
-            "sheets.view",
-            "phone.dial",
-        ],
-    },
-    "manager": {
-        "id": "usr-vcod-mgr-201",
-        "name": "Sarah Mansoor",
-        "password_hash": _demo_password_hash("manager"),
-        "role": "LOGISTICS_MANAGER",
-        "role_label": "Logistics & Risk Manager",
-        "permissions": [
-            "orders.view",
-            "calls.trigger",
-            "calls.verify",
-            "approvals.resolve",
-            "sheets.view",
-            "analytics.view",
-            "phone.dial",
-        ],
-    },
-    "admin": {
-        "id": "usr-vcod-adm-001",
-        "name": "Tariq Malik",
-        "password_hash": _demo_password_hash("admin"),
-        "role": "SYSTEM_ADMIN",
-        "role_label": "Store Owner & Administrator",
-        "permissions": [
-            "orders.view",
-            "calls.trigger",
-            "calls.verify",
-            "approvals.resolve",
-            "sheets.view",
-            "analytics.view",
-            "config.manage",
-            "webhooks.manage",
-            "phone.dial",
-        ],
-    },
-}
+def _recent_failures(key: tuple[str, str]) -> deque[float]:
+    cutoff = time.monotonic() - FAILED_LOGIN_WINDOW_SECONDS
+    if len(_failed_logins) > 5000:
+        for stale in [k for k, times in _failed_logins.items() if not times or times[-1] < cutoff]:
+            del _failed_logins[stale]
+    times = _failed_logins.setdefault(key, deque(maxlen=FAILED_LOGIN_LIMIT))
+    while times and times[0] < cutoff:
+        times.popleft()
+    return times
+
+
+def _session_token(username: str, user: dict, tenant_id: str) -> str:
+    return sign_token(
+        "session",
+        {"user": username, "id": user["id"], "tenant": tenant_id},
+        seconds=get_settings().session_hours * 3600,
+    )
 
 
 @router.post("/login", response_model=LoginResponse)
-async def login(payload: LoginRequest, db: DbDep) -> LoginResponse:
+async def login(payload: LoginRequest, db: DbDep, request: Request) -> LoginResponse:
     username = payload.username.strip().lower()
+    failures = _recent_failures((request.client.host if request.client else "", username))
+    if len(failures) >= FAILED_LOGIN_LIMIT:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-ins. Try again in 10 minutes.",
+        )
     user_info = USERS.get(username)
     if not verify_password(payload.password, user_info["password_hash"] if user_info else None):
+        failures.append(time.monotonic())
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password.",
@@ -99,18 +71,21 @@ async def login(payload: LoginRequest, db: DbDep) -> LoginResponse:
         tenant_id = user_info["tenant_id"]
         tenant_name = user_info["tenant_name"]
     else:
-        settings = get_settings()
-        tenant_key = payload.tenant_key or settings.default_tenant_api_key
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.api_key_hash == hash_api_key(tenant_key))
+        tenant = (
+            await tenant_for_api_key(db, payload.tenant_key)
+            if payload.tenant_key
+            else await home_tenant(db)
         )
         if tenant is None:
-            tenant = await db.scalar(select(Tenant).limit(1))
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="No store found for this account. Seed the database or check the store key.",
+            )
+        tenant_id = tenant.id
+        tenant_name = tenant.name
 
-        tenant_id = tenant.id if tenant else "tenant-default"
-        tenant_name = tenant.name if tenant else "Karachi Threads & Textiles"
-
-    token = f"vcod_jwt_{secrets.token_hex(16)}"
+    failures.clear()
+    token = _session_token(username, user_info, tenant_id)
     return LoginResponse(
         token=token,
         user=UserOut(
@@ -195,7 +170,7 @@ async def register_store(
 
     base = str(request.base_url).rstrip("/")
     webhook_url = f"{base}/api/v1/webhooks/orders"
-    token = f"vcod_jwt_{secrets.token_hex(16)}"
+    token = _session_token(username, USERS[username], tenant.id)
 
     return RegisterStoreResponse(
         token=token,
@@ -216,22 +191,28 @@ async def register_store(
 
 
 @router.get("/me", response_model=UserOut)
-async def get_me(
-    db: DbDep,
-    tenant: Tenant = Depends(get_current_tenant),
-    x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
-    x_sap_role: Annotated[str | None, Header(alias="X-SAP-Role")] = None,
-) -> UserOut:
-    role_key = (x_user_role or x_sap_role or "operator").strip().lower()
-    user_info = USERS.get(role_key, USERS["operator"])
+async def get_me(principal: PrincipalDep) -> UserOut:
+    username = principal.username
+    if username is None:
+        return UserOut(
+            id=f"api-{principal.tenant.id}",
+            username="api",
+            name=principal.tenant.name,
+            role="API_CLIENT",
+            role_label="Store API key",
+            permissions=sorted(principal.permissions),
+            tenant_id=principal.tenant.id,
+            tenant_name=principal.tenant.name,
+        )
 
+    user = USERS[username]
     return UserOut(
-        id=user_info["id"],
-        username=role_key if role_key in USERS else "operator",
-        name=user_info["name"],
-        role=user_info["role"],
-        role_label=user_info["role_label"],
-        permissions=user_info["permissions"],
-        tenant_id=tenant.id,
-        tenant_name=tenant.name,
+        id=user["id"],
+        username=username,
+        name=user["name"],
+        role=user["role"],
+        role_label=user["role_label"],
+        permissions=user["permissions"],
+        tenant_id=principal.tenant.id,
+        tenant_name=principal.tenant.name,
     )

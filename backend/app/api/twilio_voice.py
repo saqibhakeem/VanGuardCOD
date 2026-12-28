@@ -20,9 +20,11 @@ from fastapi import APIRouter, Form, HTTPException, Request, Response, WebSocket
 from sqlalchemy import select
 
 from app.agents.outbound_verifier import build_outbound_agent
+from app.api.deps import call_ticket, public_base_url, valid_call_ticket
 from app.config import get_settings
 from app.db.models import CallDirection, CallSession, CallStatus, Order, OrderStatus, Tenant, utcnow
 from app.db.session import get_session_factory
+from app.security import valid_twilio_signature
 from app.voice.session import AudioSessionController
 
 logger = logging.getLogger(__name__)
@@ -37,12 +39,31 @@ def _twiml_response(xml_content: str) -> Response:
     )
 
 
+async def _require_twilio(session_id: str, request: Request) -> None:
+    """Refuse callbacks that this store's own Twilio account did not sign."""
+
+    if get_settings().demo_mode:
+        return
+    async with get_session_factory()() as db:
+        session = await db.get(CallSession, session_id)
+        tenant = await db.get(Tenant, session.tenant_id) if session else None
+    query = f"?{request.url.query}" if request.url.query else ""
+    if not valid_twilio_signature(
+        tenant.twilio_auth_token if tenant else None,
+        f"{public_base_url(request)}{request.url.path}{query}",
+        {key: str(value) for key, value in (await request.form()).items()},
+        request.headers.get("x-twilio-signature"),
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Twilio signature")
+
+
 @router.post("/{session_id}/twiml")
 async def get_twiml_stream(
     session_id: str,
     request: Request,
 ) -> Response:
     """Return TwiML instruction to connect the inbound/outbound call to the Media Stream."""
+    await _require_twilio(session_id, request)
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "127.0.0.1:8100"
     scheme = "wss" if request.headers.get("x-forwarded-proto") == "https" else "ws"
     stream_url = f"{scheme}://{host}/api/v1/twilio/voice/stream/{session_id}"
@@ -52,6 +73,7 @@ async def get_twiml_stream(
         f'  <Connect>\n'
         f'    <Stream url="{stream_url}">\n'
         f'      <Parameter name="sessionId" value="{session_id}" />\n'
+        f'      <Parameter name="ticket" value="{call_ticket(session_id)}" />\n'
         f'    </Stream>\n'
         f'  </Connect>'
     )
@@ -61,11 +83,13 @@ async def get_twiml_stream(
 @router.post("/{session_id}/status")
 async def handle_call_status(
     session_id: str,
+    request: Request,
     CallSid: str = Form(default=""),
     CallStatusParam: str = Form(default="", alias="CallStatus"),
     CallDuration: str = Form(default="0"),
 ) -> Response:
     """Handle Twilio call status callback (ringing, in-progress, completed, busy, no-answer)."""
+    await _require_twilio(session_id, request)
     logger.info("Twilio status callback for session %s: SID=%s, Status=%s, Duration=%s", session_id, CallSid, CallStatusParam, CallDuration)
 
     async with get_session_factory()() as db:
@@ -110,6 +134,24 @@ async def twilio_media_stream_websocket(
 ) -> None:
     """Bi-directional Twilio Media Stream WebSocket connecting customer telephony to Voice Agent."""
     await websocket.accept()
+
+    # Twilio passes the ticket from our TwiML in its "start" event. Nothing runs before it.
+    first: dict[str, Any] | None = None
+    if not get_settings().demo_mode:
+        try:
+            async with asyncio.timeout(10):
+                while first is None:
+                    message = json.loads(await websocket.receive_text())
+                    if message.get("event") == "start":
+                        first = message
+        except WebSocketDisconnect:
+            return
+        except (TimeoutError, ValueError):
+            first = {}
+        parameters = first.get("start", {}).get("customParameters", {})
+        if not valid_call_ticket(session_id, parameters.get("ticket")):
+            await websocket.close(code=4401)
+            return
 
     async with get_session_factory()() as db:
         call_session = await db.scalar(select(CallSession).where(CallSession.id == session_id))
@@ -178,8 +220,8 @@ async def twilio_media_stream_websocket(
 
         # Ingest incoming audio events from Twilio
         while True:
-            raw_text = await websocket.receive_text()
-            data = json.loads(raw_text)
+            data = first or json.loads(await websocket.receive_text())
+            first = None
             event_type = data.get("event")
 
             if event_type == "start":

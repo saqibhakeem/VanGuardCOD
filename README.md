@@ -145,6 +145,8 @@ In emerging e-commerce markets:
    cp .env.example .env
    ```
    *(Add your `GROQ_API_KEY`. If left empty, the system automatically runs the deterministic mock planner).*
+
+   To sign in to the console, set `DEMO_ADMIN_PASSWORD` to a password you choose and `SEED_ON_STARTUP=true`, then sign in as `admin`. You can also register a new store on the sign-in page.
 5. Start the server:
    ```bash
    python -m uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload
@@ -183,6 +185,7 @@ Because Meta WhatsApp Cloud API requires a public HTTPS webhook endpoint:
    - **Callback URL**: `https://your-domain.ngrok-free.app/api/v1/whatsapp/webhook`
    - **Verify Token**: Set your chosen verify token (matching `WHATSAPP_VERIFY_TOKEN` in `backend/.env`).
    - Subscribe to the `messages` webhook field.
+   - Copy the **App secret** (App settings > Basic) into `META_APP_SECRET` in `backend/.env`. Messages without a valid Meta signature are refused.
 4. In `frontend/.env`, set:
    ```env
    VITE_BACKEND_URL=https://your-domain.ngrok-free.app

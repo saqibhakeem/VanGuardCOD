@@ -1,0 +1,66 @@
+"""Console users and what each role may do."""
+
+from __future__ import annotations
+
+import os
+
+from app.security import hash_password
+
+
+def _demo_password_hash(username: str) -> str | None:
+    """Hash the demo password from the environment. The account is off when it is unset."""
+
+    password = os.getenv(f"DEMO_{username.upper()}_PASSWORD", "").strip()
+    return hash_password(password) if password else None
+
+
+USERS: dict[str, dict] = {
+    "operator": {
+        "id": "usr-vcod-op-101",
+        "name": "Farhan Ahmed",
+        "password_hash": _demo_password_hash("operator"),
+        "role": "VERIFICATION_OFFICER",
+        "role_label": "COD Verification Specialist",
+        "permissions": [
+            "orders.view",
+            "calls.trigger",
+            "calls.verify",
+            "sheets.view",
+            "phone.dial",
+        ],
+    },
+    "manager": {
+        "id": "usr-vcod-mgr-201",
+        "name": "Sarah Mansoor",
+        "password_hash": _demo_password_hash("manager"),
+        "role": "LOGISTICS_MANAGER",
+        "role_label": "Logistics & Risk Manager",
+        "permissions": [
+            "orders.view",
+            "calls.trigger",
+            "calls.verify",
+            "approvals.resolve",
+            "sheets.view",
+            "analytics.view",
+            "phone.dial",
+        ],
+    },
+    "admin": {
+        "id": "usr-vcod-adm-001",
+        "name": "Tariq Malik",
+        "password_hash": _demo_password_hash("admin"),
+        "role": "SYSTEM_ADMIN",
+        "role_label": "Store Owner & Administrator",
+        "permissions": [
+            "orders.view",
+            "calls.trigger",
+            "calls.verify",
+            "approvals.resolve",
+            "sheets.view",
+            "analytics.view",
+            "config.manage",
+            "webhooks.manage",
+            "phone.dial",
+        ],
+    },
+}

@@ -10,10 +10,10 @@ from sqlalchemy import select
 
 from app.agents.inbound_rescue import build_inbound_agent
 from app.agents.outbound_verifier import build_outbound_agent
+from app.api.deps import tenant_for_api_key, valid_call_ticket
 from app.config import get_settings
 from app.db.models import CallDirection, CallSession, CallStatus, Order, Tenant
 from app.db.session import get_session_factory
-from app.security import hash_api_key
 from app.voice.session import CLOSED_HANGUP, AudioSessionController
 
 router = APIRouter(tags=["telephony"])
@@ -105,37 +105,25 @@ def _inbound_caller_role(websocket: WebSocket, call_session: CallSession) -> str
     return "customer"
 
 
-async def _resolve_tenant(websocket: WebSocket, db: Any) -> Tenant | None:
-    settings = get_settings()
-    api_key = websocket.headers.get("x-tenant-api-key") or websocket.query_params.get(
-        "api_key"
-    )
-    if not api_key and settings.allow_anonymous_tenant:
-        api_key = settings.default_tenant_api_key
-    if not api_key:
-        return None
-    return await db.scalar(
-        select(Tenant).where(Tenant.api_key_hash == hash_api_key(api_key))
-    )
-
-
 @router.websocket("/ws/call/{session_id}")
 async def call_websocket(websocket: WebSocket, session_id: str) -> None:
     await websocket.accept()
 
     async with get_session_factory()() as db:
-        settings = get_settings()
         api_key = websocket.headers.get("x-tenant-api-key") or websocket.query_params.get(
             "api_key"
         )
         tenant: Tenant | None = None
         if api_key:
-            tenant = await db.scalar(
-                select(Tenant).where(Tenant.api_key_hash == hash_api_key(api_key))
-            )
+            tenant = await tenant_for_api_key(db, api_key)
             if tenant is None:
                 await websocket.close(code=4401, reason="invalid tenant API key")
                 return
+        elif not get_settings().demo_mode and not valid_call_ticket(
+            session_id, websocket.query_params.get("ticket")
+        ):
+            await websocket.close(code=4401, reason="sign in to join this call")
+            return
 
         call_session = await db.scalar(
             select(CallSession).where(CallSession.id == session_id)
@@ -154,12 +142,9 @@ async def call_websocket(websocket: WebSocket, session_id: str) -> None:
                 await websocket.close(code=4404, reason="call session not found")
                 return
         else:
-            if settings.allow_anonymous_tenant:
-                tenant = await db.scalar(
-                    select(Tenant).where(Tenant.id == call_session.tenant_id)
-                )
+            tenant = await db.get(Tenant, call_session.tenant_id)
             if tenant is None:
-                await websocket.close(code=4401, reason="invalid tenant API key")
+                await websocket.close(code=4404, reason="call session not found")
                 return
 
         order = await db.scalar(

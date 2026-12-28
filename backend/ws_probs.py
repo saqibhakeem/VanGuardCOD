@@ -1,11 +1,12 @@
 import asyncio
 import json
+import os
 
 import httpx
 import websockets
 
 BASE = "http://127.0.0.1:8100"
-HEADERS = {"X-Tenant-API-Key": "vcod_live_demo_key_2026"}
+HEADERS = {"X-Tenant-API-Key": os.environ["DEFAULT_TENANT_API_KEY"]}
 
 
 async def main() -> None:
